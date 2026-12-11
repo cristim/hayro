@@ -213,7 +213,7 @@ impl<'a> TilingPattern<'a> {
             stream,
             stroke_paint,
             non_stroking_paint,
-            settings: ctx.settings.clone(),
+            settings: ctx.settings.without_hairline_strokes(),
             parent_resources: resources.clone(),
             cache: ctx.interpreter_cache.clone(),
             xref: ctx.xref,

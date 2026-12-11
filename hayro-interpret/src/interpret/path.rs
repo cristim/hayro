@@ -103,7 +103,10 @@ pub(crate) fn stroke_path_impl<'a>(
         return;
     }
 
-    let stroke_props = context.stroke_props();
+    let mut stroke_props = context.stroke_props();
+    if context.settings.hairline_strokes {
+        stroke_props.line_width = 0.0;
+    }
     let props = context.draw_props(true);
 
     let path = path.unwrap_or(context.path());

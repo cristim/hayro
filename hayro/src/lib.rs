@@ -364,3 +364,168 @@ fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
 
     peniko::BlendMode::new(mix, Compose::SrcOver)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdf_with_content(content: &str) -> Vec<u8> {
+        pdf_with_resources("", &[], content)
+    }
+
+    /// Page resources go in `resources`; `extra` become objects 5, 6, ...
+    fn pdf_with_resources(resources: &str, extra: &[&str], content: &str) -> Vec<u8> {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+                 /Resources << {resources} >> >>"
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        objects.extend(extra.iter().map(|o| o.to_string()));
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            out.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
+    fn render_page(hairline_strokes: bool) -> Pixmap {
+        // A 20 unit wide stroked line across the middle and a filled square below it.
+        let pdf = Pdf::new(pdf_with_content(
+            "20 w 10 50 m 90 50 l S 0 0 1 rg 10 10 30 30 re f",
+        ))
+        .unwrap();
+        let settings = InterpreterSettings {
+            hairline_strokes,
+            ..Default::default()
+        };
+        render(
+            &pdf.pages()[0],
+            &RenderCache::new(),
+            &settings,
+            &RenderSettings::default(),
+        )
+    }
+
+    fn pixel(pixmap: &Pixmap, x: u16, y: u16) -> [u8; 4] {
+        let i = (y as usize * pixmap.width() as usize + x as usize) * 4;
+        pixmap.data_as_u8_slice()[i..i + 4].try_into().unwrap()
+    }
+
+    fn dark_rows_in_column(pixmap: &Pixmap, x: u16) -> usize {
+        (0..pixmap.height())
+            .filter(|&y| {
+                let p = pixel(pixmap, x, y);
+                p[3] > 0 && p[..3].iter().all(|c| *c < 128)
+            })
+            .count()
+    }
+
+    #[test]
+    fn hairline_strokes_thins_strokes_but_not_fills() {
+        let normal = render_page(false);
+        let hairline = render_page(true);
+
+        assert_eq!(dark_rows_in_column(&normal, 50), 20);
+        assert!((1..=2).contains(&dark_rows_in_column(&hairline, 50)));
+
+        // The filled square sits below the line (y 60..90 in device space).
+        for y in 60..90 {
+            for x in 10..40 {
+                assert_eq!(pixel(&normal, x, y), pixel(&hairline, x, y));
+            }
+        }
+    }
+
+    fn stream(dict: &str, content: &str) -> String {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    }
+
+    fn render_pdf(pdf: Vec<u8>, hairline_strokes: bool) -> Pixmap {
+        let pdf = Pdf::new(pdf).unwrap();
+        let settings = InterpreterSettings {
+            hairline_strokes,
+            ..Default::default()
+        };
+        render(
+            &pdf.pages()[0],
+            &RenderCache::new(),
+            &settings,
+            &RenderSettings::default(),
+        )
+    }
+
+    fn has_dark_pixel(pixmap: &Pixmap) -> bool {
+        pixmap
+            .data_as_u8_slice()
+            .chunks(4)
+            .any(|p| p[3] > 0 && p[..3].iter().all(|c| *c < 128))
+    }
+
+    #[test]
+    fn hairline_strokes_keep_widths_inside_tiling_patterns() {
+        let pattern = stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+             /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>",
+            "4 w 0 10 m 20 10 l S",
+        );
+        let pdf = || {
+            pdf_with_resources(
+                "/Pattern << /P1 5 0 R >>",
+                &[&pattern],
+                "/Pattern cs /P1 scn 0 0 100 100 re f",
+            )
+        };
+        let normal = render_pdf(pdf(), false);
+        assert!(has_dark_pixel(&normal));
+        assert_eq!(
+            normal.data_as_u8_slice(),
+            render_pdf(pdf(), true).data_as_u8_slice()
+        );
+    }
+
+    #[test]
+    fn hairline_strokes_keep_widths_inside_type3_glyphs() {
+        let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] \
+                    /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 6 0 R >> \
+                    /Encoding << /Type /Encoding /Differences [97 /a] >> \
+                    /FirstChar 97 /LastChar 97 /Widths [100] >>";
+        let glyph = stream("", "100 0 d0 10 w 0 50 m 100 50 l S");
+        let pdf = || {
+            pdf_with_resources(
+                "/Font << /F1 5 0 R >>",
+                &[font, &glyph],
+                "BT /F1 50 Tf 10 20 Td (a) Tj ET",
+            )
+        };
+        let normal = render_pdf(pdf(), false);
+        assert!(has_dark_pixel(&normal));
+        assert_eq!(
+            normal.data_as_u8_slice(),
+            render_pdf(pdf(), true).data_as_u8_slice()
+        );
+    }
+}

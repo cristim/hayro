@@ -364,7 +364,7 @@ impl<'a> Font<'a> {
                     parent_resources: resources.clone(),
                     cache: ctx.interpreter_cache.clone(),
                     xref: ctx.xref,
-                    settings: ctx.settings.clone(),
+                    settings: ctx.settings.without_hairline_strokes(),
                     nesting_depth,
                     char_code,
                 };

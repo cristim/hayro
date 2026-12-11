@@ -112,6 +112,27 @@ pub struct InterpreterSettings {
     /// viewer needs to offer a layers panel, since the user's choice there is
     /// not part of the file.
     pub ocg_overrides: Arc<HashMap<ObjectIdentifier, bool>>,
+    /// Whether every stroked path should be drawn as a hairline.
+    ///
+    /// When set, the line width of stroked paths on the page is replaced by
+    /// 0, which PDF defines as the thinnest line the device can render, so a
+    /// rasterizer draws them one pixel wide at any zoom. Fills, text
+    /// (including stroked text), images, and the contents of tiling patterns
+    /// and Type3 glyphs keep their widths. A viewer needs this for a "line
+    /// weights off" mode, since the rasterizing device is not accessible
+    /// from outside.
+    pub hairline_strokes: bool,
+}
+
+impl InterpreterSettings {
+    /// The settings for the contents of a tiling pattern or a Type3 glyph,
+    /// where the device does not widen width 0 to a pixel.
+    pub(crate) fn without_hairline_strokes(&self) -> Self {
+        Self {
+            hairline_strokes: false,
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for InterpreterSettings {
@@ -131,6 +152,7 @@ impl Default for InterpreterSettings {
             warning_sink: Arc::new(|_| {}),
             render_annotations: true,
             ocg_overrides: Arc::new(HashMap::new()),
+            hairline_strokes: false,
         }
     }
 }
